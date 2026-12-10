@@ -18,6 +18,10 @@ struct AccountsView: View {
     @State private var isEpicSignOutErrorAlertPresented: Bool = false
     @State private var isEpicAccountCardRefreshed = false
 
+    @State private var isEpicManualCodeEntryPresented: Bool = false
+    @State private var epicSignInError: Error?
+    @State private var isEpicSignInErrorAlertPresented: Bool = false
+
     var body: some View {
         ScrollView {
             HStack {
@@ -29,6 +33,9 @@ struct AccountsView: View {
                         Task { @MainActor in
                             epicWebAuthViewModel.showSignInWindow()
                         }
+                    },
+                    manualSignInAction: {
+                        isEpicManualCodeEntryPresented = true
                     },
                     signOutAction: {
                         isEpicSignOutConfirmationAlertPresented = true
@@ -74,6 +81,34 @@ struct AccountsView: View {
                         Text("Sign Out")
                     }
                 }
+                .sheet(isPresented: $isEpicManualCodeEntryPresented) {
+                    // a sign-in route that never touches the embedded web view, for when
+                    // Epic's page won't complete inside it
+                    ManualAuthorizationCodeEntryView { code in
+                        isEpicManualCodeEntryPresented = false
+
+                        Task {
+                            do {
+                                try await Legendary.signIn(authKey: code)
+                                isEpicAccountCardRefreshed.toggle()
+                            } catch {
+                                epicSignInError = error
+                                isEpicSignInErrorAlertPresented = true
+                            }
+                        }
+                    }
+                }
+                .alert(
+                    epicSignInError?.localizedDescription ?? String(localized: "Unable to sign in to Epic Games."),
+                    isPresented: $isEpicSignInErrorAlertPresented,
+                    presenting: epicSignInError
+                ) { _ in
+                    Button("OK", role: .cancel) { }
+                } message: { error in
+                    if let suggestion = (error as? LocalizedError)?.recoverySuggestion {
+                        Text(suggestion)
+                    }
+                }
                 .id(isEpicAccountCardRefreshed)
             }
         }
@@ -101,6 +136,7 @@ extension AccountsView {
         var image: Image
         var storefront: Game.Storefront
         var signInAction: () -> Void
+        var manualSignInAction: (() -> Void)?
         var signOutAction: () -> Void
 
         @State private var isHoveringOverSignOutButton: Bool = false
@@ -145,6 +181,19 @@ extension AccountsView {
                                 }
                             }
                          */
+                    } else if let manualSignInAction {
+                        // the chevron keeps the manual route one click away, so a sign-in window
+                        // that never completes isn't a dead end
+                        Menu {
+                            Button("Sign In", systemImage: "person", action: signInAction)
+                            Button("Enter Authorization Code…", systemImage: "keyboard", action: manualSignInAction)
+                        } label: {
+                            Label("Sign In", systemImage: "person")
+                        } primaryAction: {
+                            signInAction()
+                        }
+                        .menuStyle(.button)
+                        .fixedSize()
                     } else {
                         Button("Sign In", systemImage: "person", action: signInAction)
                     }

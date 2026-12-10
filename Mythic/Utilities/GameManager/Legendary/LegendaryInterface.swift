@@ -11,6 +11,7 @@ import Foundation
 import SwiftUI
 import OSLog
 import RegexBuilder
+import SwiftyJSON
 
 // FIXME: this code is on its way out. legendary will no longer be a Mythic dependency
 /**
@@ -68,13 +69,16 @@ final class Legendary {
 
     /// Modify a process' properties to call `legendary`.
     /// This will modify `executableURL`, `arguments`, and `environment`, and passthrough existing values.
-    static func transformProcess(_ process: Process) async {
+    /// - Parameter appliesOfflineFlag: Whether `--offline` may be appended when Epic Games is deemed unreachable.
+    /// Commands that are meaningless offline (e.g. authentication) should opt out.
+    static func transformProcess(_ process: Process, appliesOfflineFlag: Bool = true) async {
         process.executableURL = legendaryExecutableURL
-        
-        let capturedArguments = process.arguments
-        let arguments = await applyOfflineFlagIfNeeded(capturedArguments ?? [])
-        process.arguments = arguments
-        
+
+        let capturedArguments = process.arguments ?? []
+        process.arguments = appliesOfflineFlag
+            ? await applyOfflineFlagIfNeeded(capturedArguments)
+            : capturedArguments
+
         let capturedEnvironment = process.environment
         process.environment = constructEnvironment(withAdditionalFlags: capturedEnvironment ?? .init())
     }
@@ -484,16 +488,68 @@ final class Legendary {
         try handleCLIErrorOutput(fromStandardErrorPipe: processStandardErrorPipe)
     }
 
+    /// Extracts an Epic Games authorization code from arbitrary user- or webpage-supplied text.
+    ///
+    /// Epic's redirect endpoint returns a JSON payload, but its exact shape has changed over time
+    /// (it now leads with a `warning` key, for instance). Accepting the payload, the redirect URL,
+    /// or a bare code keeps sign-in working regardless of which of those the caller has to hand.
+    static func extractAuthorizationCode(from input: String) -> String? {
+        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return nil }
+
+        func authorizationCode(fromURLString string: String) -> String? {
+            guard let components: URLComponents = .init(string: string),
+                  let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
+                  !code.isEmpty
+            else { return nil }
+
+            return code
+        }
+
+        // the JSON payload Epic's redirect endpoint serves, in full
+        if let data = input.data(using: .utf8), let json = try? JSON(data: data) {
+            for key in ["authorizationCode", "code"] where !json[key].stringValue.isEmpty {
+                return json[key].stringValue
+            }
+
+            if let redirectURL = json["redirectUrl"].string,
+               let code = authorizationCode(fromURLString: redirectURL) {
+                return code
+            }
+        }
+
+        // the redirect URL itself, e.g. 'https://localhost/launcher/authorized?code=...'
+        if let code = authorizationCode(fromURLString: input) {
+            return code
+        }
+
+        // a bare code, pasted on its own
+        if (try? Regex(#"^[A-Za-z0-9_-]{16,}$"#).wholeMatch(in: input)) != nil {
+            return input
+        }
+
+        // a code embedded in text of an unrecognised shape — Epic issues 32-character hexadecimal codes
+        if let match = try? Regex(#"[a-fA-F0-9]{32}"#).firstMatch(in: input) {
+            return String(input[match.range])
+        }
+
+        return nil
+    }
+
     @discardableResult
     static func signIn(authKey: String) async throws -> String {
+        let authKey = authKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !authKey.isEmpty else { throw SignInError(reason: .missingAuthorizationCode) }
+
         let process: Process = .init()
         process.arguments = ["auth", "--code", authKey]
-        await transformProcess(process)
-        
+        // signing in is impossible offline; '--offline' is meaningless here and legendary discards it regardless
+        await transformProcess(process, appliesOfflineFlag: false)
+
         let result = try await process.runWrapped()
-        
+        let standardError = result.standardError ?? .init()
+
         if let successRegex = try? Regex(#"Successfully logged in as \"(?<username>[^\"]+)\""#),
-           let standardError = result.standardError,
            let match = try? successRegex.firstMatch(in: standardError),
            let username = match["username"]?.substring {
             // refresh failure should not affect signin capability
@@ -501,13 +557,18 @@ final class Legendary {
             return String(username)
         }
 
-        throw SignInError()
+        // the authorization code grants full access to the user's Epic Games account —
+        // it must never reach the system log, which is collected in diagnostic reports
+        let redactedStandardError = standardError.replacingOccurrences(of: authKey, with: "<redacted>")
+        log.error("Epic Games sign-in failed. legendary reported: \(redactedStandardError, privacy: .public)")
+
+        throw SignInError(legendaryStandardError: standardError)
     }
 
     static func signOut() async throws {
         let process: Process = .init()
         process.arguments = ["auth", "--delete"]
-        await transformProcess(process)
+        await transformProcess(process, appliesOfflineFlag: false)
         
         let processStandardErrorPipe: Pipe = .init()
         process.standardError = processStandardErrorPipe
@@ -670,12 +731,16 @@ final class Legendary {
     static func retrieveUser() throws -> String? {
         let userURL: URL = configurationFolder.appending(path: "user.json")
         
-        guard let userData = try? Data(contentsOf: userURL),
-              let userObject = try? JSONDecoder().decode(User.self, from: userData) else {
+        guard let userData = try? Data(contentsOf: userURL) else { return nil }
+
+        do {
+            return try JSONDecoder().decode(User.self, from: userData).displayName
+        } catch {
+            // Silently returning nil here reads as "signed out" everywhere upstream, which is how
+            // a decode failure used to masquerade as a broken Epic account. Say so instead.
+            log.error("Signed in, but unable to read Epic session data: \(error, privacy: .public)")
             return nil
         }
-
-        return userObject.displayName
     }
 
     /// Checks account signin state.

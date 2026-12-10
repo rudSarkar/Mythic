@@ -49,6 +49,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // MARK: Start metadata update cycle for Legendary
         Task(priority: .utility) {
             while true {
+                // re-evaluated here so that a transient outage doesn't leave the library gated
+                // on stale information until the network path next changes
+                await NetworkMonitor.shared.refreshEpicAccessibility()
                 await Legendary.updateMetadata()
                 try? await Task.sleep(for: .seconds(5 * 60))
             }

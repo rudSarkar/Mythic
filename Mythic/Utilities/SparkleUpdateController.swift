@@ -48,11 +48,15 @@ final class SparkleUpdateController: NSObject, SPUUserDriver, ObservableObject {
 
     private func manageBackgroundTask(_ enabled: Bool) {
         if enabled {
+            // '@Sendable' is load-bearing: conforming to SPUUserDriver (NS_SWIFT_UI_ACTOR) infers
+            // @MainActor onto this whole type, so without it this closure inherits main-actor
+            // isolation while being scheduled on a background queue — and trips
+            // dispatch_assert_queue the moment it fires, crashing the app on launch.
             backgroundTask = AnyCancellable(
                 backgroundQueue.schedule(
                     after: .init(.now()),
                     interval: .seconds(60 * 60 * 6)
-                ) {
+                ) { @Sendable in
                     Task { @MainActor in
                         SparkleUpdateController.shared.checkForUpdates(userInitiated: false)
                     }

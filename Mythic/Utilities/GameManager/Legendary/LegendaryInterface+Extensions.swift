@@ -248,46 +248,52 @@ extension Legendary {
     }
 
     // MARK: - user.json
-    /// User authentication and session data.
+    /// Epic Games session data, as legendary persists it.
     /// Contains OAuth tokens and user profile information for Epic Games services.
     /// **File:** `user.json`
+    ///
+    /// Only `displayName` is required. Epic has changed this payload's shape before — `device_id`
+    /// disappeared, for instance — and when every field was mandatory a single missing key made
+    /// the whole decode fail, which Mythic could only read as "not signed in": the account looked
+    /// signed out, the library emptied, and signing in again hit legendary's "stored credentials
+    /// are still valid" refusal. Everything inessential is therefore optional by design.
     struct User: Codable {
         /// Access token for authenticated API calls
-        let accessToken: String
+        let accessToken: String?
         /// User's Epic Games account identifier
-        let accountID: String
+        let accountID: String?
         /// Authentication context class reference
-        let acr: String
+        let acr: String?
         /// Application identifier
-        let app: String
+        let app: String?
         /// Authentication timestamp (ISO 8601 format)
-        let authTime: Date
+        let authTime: Date?
         /// OAuth client identifier
-        let clientID: String
+        let clientID: String?
         /// Client service name (e.g., "launcher")
-        let clientService: String
-        /// Unique device identifier
-        let deviceID: String
+        let clientService: String?
+        /// Unique device identifier. Absent from tokens Epic issues today.
+        let deviceID: String?
         /// User's display name
         let displayName: String
         /// Access token expiration timestamp (ISO 8601 format)
-        let expiresAt: Date
+        let expiresAt: Date?
         /// Access token expiration duration in seconds
-        let expiresIn: Int
+        let expiresIn: Int?
         /// In-app user identifier
-        let inAppID: String
+        let inAppID: String?
         /// Whether this is an internal Epic Games client
-        let internalClient: Bool
+        let internalClient: Bool?
         /// Refresh token expiration duration in seconds
-        let refreshExpires: Int
+        let refreshExpires: Int?
         /// Refresh token expiration timestamp (ISO 8601 format)
-        let refreshExpiresAt: Date
+        let refreshExpiresAt: Date?
         /// Refresh token for obtaining new access tokens
-        let refreshToken: String
+        let refreshToken: String?
         /// OAuth scopes granted to this token
-        let scope: [String]
+        let scope: [String]?
         /// Token type (typically "bearer")
-        let tokenType: String
+        let tokenType: String?
 
         enum CodingKeys: String, CodingKey {
             case accessToken = "access_token"
@@ -310,78 +316,76 @@ extension Legendary {
             case tokenType = "token_type"
         }
 
+        /// Epic is inconsistent about fractional seconds, so accept either spelling.
+        private static func date(from string: String?) -> Date? {
+            guard let string else { return nil }
+
+            for options: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds],
+                                                          [.withInternetDateTime]] {
+                let formatter: ISO8601DateFormatter = .init()
+                formatter.formatOptions = options
+
+                if let date = formatter.date(from: string) { return date }
+            }
+
+            return nil
+        }
+
+        private static func string(from date: Date?) -> String? {
+            guard let date else { return nil }
+
+            let formatter: ISO8601DateFormatter = .init()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+            return formatter.string(from: date)
+        }
+
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            let dateFormatter: ISO8601DateFormatter = .init()
-            dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-            accessToken = try container.decode(String.self, forKey: .accessToken)
-            accountID = try container.decode(String.self, forKey: .accountID)
-            acr = try container.decode(String.self, forKey: .acr)
-            app = try container.decode(String.self, forKey: .app)
-
-            let authTimeString = try container.decode(String.self, forKey: .authTime)
-            guard let authTimeDate = dateFormatter.date(from: authTimeString) else {
-                throw DecodingError.dataCorruptedError(forKey: .authTime,
-                                                       in: container,
-                                                       debugDescription: "Invalid ISO8601 date format")
-            }
-            authTime = authTimeDate
-
-            clientID = try container.decode(String.self, forKey: .clientID)
-            clientService = try container.decode(String.self, forKey: .clientService)
-            deviceID = try container.decode(String.self, forKey: .deviceID)
             displayName = try container.decode(String.self, forKey: .displayName)
 
-            let expiresAtString = try container.decode(String.self, forKey: .expiresAt)
-            guard let expiresAtDate = dateFormatter.date(from: expiresAtString) else {
-                throw DecodingError.dataCorruptedError(forKey: .expiresAt,
-                                                       in: container,
-                                                       debugDescription: "Invalid ISO8601 date format")
-            }
-            expiresAt = expiresAtDate
-
-            expiresIn = try container.decode(Int.self, forKey: .expiresIn)
-            inAppID = try container.decode(String.self, forKey: .inAppID)
-            internalClient = try container.decode(Bool.self, forKey: .internalClient)
-            refreshExpires = try container.decode(Int.self, forKey: .refreshExpires)
-
-            let refreshExpiresAtString = try container.decode(String.self, forKey: .refreshExpiresAt)
-            guard let refreshExpiresAtDate = dateFormatter.date(from: refreshExpiresAtString) else {
-                throw DecodingError.dataCorruptedError(forKey: .refreshExpiresAt,
-                                                       in: container,
-                                                       debugDescription: "Invalid ISO8601 date format")
-            }
-            refreshExpiresAt = refreshExpiresAtDate
-
-            refreshToken = try container.decode(String.self, forKey: .refreshToken)
-            scope = try container.decode([String].self, forKey: .scope)
-            tokenType = try container.decode(String.self, forKey: .tokenType)
+            accessToken = try container.decodeIfPresent(String.self, forKey: .accessToken)
+            accountID = try container.decodeIfPresent(String.self, forKey: .accountID)
+            acr = try container.decodeIfPresent(String.self, forKey: .acr)
+            app = try container.decodeIfPresent(String.self, forKey: .app)
+            authTime = Self.date(from: try container.decodeIfPresent(String.self, forKey: .authTime))
+            clientID = try container.decodeIfPresent(String.self, forKey: .clientID)
+            clientService = try container.decodeIfPresent(String.self, forKey: .clientService)
+            deviceID = try container.decodeIfPresent(String.self, forKey: .deviceID)
+            expiresAt = Self.date(from: try container.decodeIfPresent(String.self, forKey: .expiresAt))
+            expiresIn = try container.decodeIfPresent(Int.self, forKey: .expiresIn)
+            inAppID = try container.decodeIfPresent(String.self, forKey: .inAppID)
+            internalClient = try container.decodeIfPresent(Bool.self, forKey: .internalClient)
+            refreshExpires = try container.decodeIfPresent(Int.self, forKey: .refreshExpires)
+            refreshExpiresAt = Self.date(from: try container.decodeIfPresent(String.self, forKey: .refreshExpiresAt))
+            refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken)
+            scope = try container.decodeIfPresent([String].self, forKey: .scope)
+            tokenType = try container.decodeIfPresent(String.self, forKey: .tokenType)
         }
 
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            let dateFormatter: ISO8601DateFormatter = .init()
-            dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-            try container.encode(accessToken, forKey: .accessToken)
-            try container.encode(accountID, forKey: .accountID)
-            try container.encode(acr, forKey: .acr)
-            try container.encode(app, forKey: .app)
-            try container.encode(dateFormatter.string(from: authTime), forKey: .authTime)
-            try container.encode(clientID, forKey: .clientID)
-            try container.encode(clientService, forKey: .clientService)
-            try container.encode(deviceID, forKey: .deviceID)
             try container.encode(displayName, forKey: .displayName)
-            try container.encode(dateFormatter.string(from: expiresAt), forKey: .expiresAt)
-            try container.encode(expiresIn, forKey: .expiresIn)
-            try container.encode(inAppID, forKey: .inAppID)
-            try container.encode(internalClient, forKey: .internalClient)
-            try container.encode(refreshExpires, forKey: .refreshExpires)
-            try container.encode(dateFormatter.string(from: refreshExpiresAt), forKey: .refreshExpiresAt)
-            try container.encode(refreshToken, forKey: .refreshToken)
-            try container.encode(scope, forKey: .scope)
-            try container.encode(tokenType, forKey: .tokenType)
+
+            try container.encodeIfPresent(accessToken, forKey: .accessToken)
+            try container.encodeIfPresent(accountID, forKey: .accountID)
+            try container.encodeIfPresent(acr, forKey: .acr)
+            try container.encodeIfPresent(app, forKey: .app)
+            try container.encodeIfPresent(Self.string(from: authTime), forKey: .authTime)
+            try container.encodeIfPresent(clientID, forKey: .clientID)
+            try container.encodeIfPresent(clientService, forKey: .clientService)
+            try container.encodeIfPresent(deviceID, forKey: .deviceID)
+            try container.encodeIfPresent(Self.string(from: expiresAt), forKey: .expiresAt)
+            try container.encodeIfPresent(expiresIn, forKey: .expiresIn)
+            try container.encodeIfPresent(inAppID, forKey: .inAppID)
+            try container.encodeIfPresent(internalClient, forKey: .internalClient)
+            try container.encodeIfPresent(refreshExpires, forKey: .refreshExpires)
+            try container.encodeIfPresent(Self.string(from: refreshExpiresAt), forKey: .refreshExpiresAt)
+            try container.encodeIfPresent(refreshToken, forKey: .refreshToken)
+            try container.encodeIfPresent(scope, forKey: .scope)
+            try container.encodeIfPresent(tokenType, forKey: .tokenType)
         }
     }
 
@@ -1333,8 +1337,124 @@ extension Legendary {
         var errorDescription: String? = String(localized: "You aren't signed in to Epic Games.")
     }
 
+    /// Error thrown when signing in to Epic Games fails.
+    ///
+    /// Epic reports why a sign-in was rejected through legendary's standard error, in the form of an
+    /// `errors.com.epicgames.*` code. Capturing that code — rather than discarding it — is what lets
+    /// Mythic tell the user whether their code simply expired, or whether their account needs attention
+    /// on Epic's website before any launcher can sign in.
     struct SignInError: LocalizedError {
-        var errorDescription: String? = String(localized: "Unable to sign in to Epic Games.")
+        enum Reason: Equatable {
+            /// Mythic never received a code to hand to legendary.
+            case missingAuthorizationCode
+            /// The code was rejected: single-use codes expire within minutes.
+            case expiredAuthorizationCode
+            /// Epic requires the user to resolve something on its website first (EULA, date of birth, etc.).
+            case correctiveActionRequired
+            /// Epic rejected the account's credentials outright.
+            case invalidCredentials
+            /// Legendary declined because the existing sign-in is still good.
+            case alreadySignedIn
+            /// Legendary reported a failure Mythic doesn't recognise; carries the raw output.
+            case unrecognised(String)
+            /// Legendary exited without reporting anything intelligible.
+            case unknown
+        }
+
+        init(reason: Reason = .unknown) {
+            self.reason = reason
+        }
+
+        /// Classifies a sign-in failure from legendary's standard error output.
+        init(legendaryStandardError output: String) {
+            let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // legendary won't swap accounts underneath a live session; it says so and exits
+            // without applying the code, which otherwise looks like an unexplained failure.
+            guard !output.contains("Stored credentials are still valid") else {
+                self.init(reason: .alreadySignedIn)
+                return
+            }
+
+            // Epic's own machine-readable reason, surfaced by legendary as
+            // 'Login to EGS API failed with errorCode: errors.com.epicgames.*'
+            let epicErrorCode: String? = (try? Regex(#"errors\.com\.epicgames\.[a-zA-Z0-9_.]+"#))
+                .flatMap { try? $0.firstMatch(in: output) }
+                .map { String(output[$0.range]) }
+
+            switch epicErrorCode {
+            case let code? where code.hasSuffix("authorization_code_not_found"),
+                 let code? where code.hasSuffix("exchange_code_not_found"),
+                 let code? where code.hasSuffix("session_id_invalid"):
+                self.init(reason: .expiredAuthorizationCode)
+            case let code? where code.contains("corrective_action_required"):
+                self.init(reason: .correctiveActionRequired)
+            case let code? where code.contains("invalid_account_credentials"),
+                 let code? where code.contains("unauthorized_client"),
+                 let code? where code.contains("account_not_active"):
+                self.init(reason: .invalidCredentials)
+            case let code?:
+                self.init(reason: .unrecognised(code))
+            case nil:
+                // fall back to whatever legendary complained about, if anything
+                let legendaryError: String? = (try? Regex(#"(?:ERROR|CRITICAL): (?<reason>.+)"#))
+                    .flatMap { try? $0.firstMatch(in: output) }
+                    .flatMap { $0["reason"]?.substring }
+                    .map(String.init)
+
+                self.init(reason: legendaryError.map(Reason.unrecognised) ?? .unknown)
+            }
+        }
+
+        var reason: Reason
+
+        var errorDescription: String? {
+            switch reason {
+            case .missingAuthorizationCode:
+                return String(localized: "Mythic didn't receive an authorization code from Epic Games.")
+            case .expiredAuthorizationCode:
+                return String(localized: "Epic Games rejected the authorization code — it has expired or has already been used.")
+            case .correctiveActionRequired:
+                return String(localized: "Epic Games needs you to review something on your account before you can sign in.")
+            case .invalidCredentials:
+                return String(localized: "Epic Games rejected this account's credentials.")
+            case .alreadySignedIn:
+                return String(localized: "You're already signed in to Epic Games.")
+            case .unrecognised(let detail):
+                return String(localized: "Unable to sign in to Epic Games.") + "\n\n" + detail
+            case .unknown:
+                return String(localized: "Unable to sign in to Epic Games.")
+            }
+        }
+
+        var recoverySuggestion: String? {
+            switch reason {
+            case .missingAuthorizationCode:
+                return String(localized: """
+                    Sign in through the Epic Games page, then copy the "authorizationCode" value it shows \
+                    and enter it manually.
+                    """)
+            case .expiredAuthorizationCode:
+                return String(localized: """
+                    Authorization codes may only be used once, and expire within a few minutes. \
+                    Try again to request a fresh one.
+                    """)
+            case .correctiveActionRequired:
+                return String(localized: """
+                    Visit https://www.epicgames.com/id/login/correction in your web browser, \
+                    follow Epic's instructions, then try signing in to Mythic again.
+                    """)
+            case .alreadySignedIn:
+                return String(localized: """
+                    Sign out of Epic Games first, then sign in again with the account you want to use.
+                    """)
+            case .invalidCredentials, .unrecognised, .unknown:
+                return String(localized: """
+                    Try again, or sign in at https://legendary.gl/epiclogin in your web browser and \
+                    enter the authorization code it gives you manually.
+                    """)
+            }
+        }
     }
 
     struct UnsupportedInstallationPlatformError: LocalizedError {

@@ -12,6 +12,7 @@
 import Foundation
 import Network
 import SwiftUI
+import OSLog
 
 final class NetworkMonitor: ObservableObject, @unchecked Sendable {
     static let shared: NetworkMonitor = .init()
@@ -36,7 +37,9 @@ final class NetworkMonitor: ObservableObject, @unchecked Sendable {
                 self.isConnected = (path.status == .satisfied)
 
                 if self.isConnected {
-                    try? await self.checkEpicAccessibility()
+                    await self.checkEpicAccessibility()
+                } else {
+                    self.epicAccessibilityState = .inaccessible
                 }
             }
         }
@@ -44,22 +47,43 @@ final class NetworkMonitor: ObservableObject, @unchecked Sendable {
          monitor.start(queue: queue)
     }
 
-    private func checkEpicAccessibility() async throws {
+    /// Re-evaluates whether Epic Games is reachable.
+    ///
+    /// Worth calling before anything that needs Epic to be up, since the state is otherwise only
+    /// refreshed when the network path changes — which may be a long time, or never.
+    @discardableResult
+    func refreshEpicAccessibility() async -> NetworkAccessibility {
+        await checkEpicAccessibility()
+        return await MainActor.run { self.epicAccessibilityState ?? .inaccessible }
+    }
+
+    private func checkEpicAccessibility() async {
         await MainActor.run {
             self.epicAccessibilityState = .checking
         }
 
+        // deliberately the service legendary authenticates and fetches entitlements against,
+        // rather than the storefront website: that is what being "accessible" has to mean here.
         let request = URLRequest(
-            url: .init(string: "https://epicgames.com")!,
+            url: .init(string: "https://account-public-service-prod.ol.epicgames.com/account/api/oauth/token")!,
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: .init(5)
         )
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        // any HTTP response means we reached Epic; this is a reachability check, not a health check.
+        // the endpoint rejects an unauthenticated GET, and that rejection is itself the proof.
+        let state: NetworkAccessibility
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            state = (response as? HTTPURLResponse) != nil ? .accessible : .inaccessible
+        } catch {
+            Logger.app.warning("Epic Games appears unreachable: \(error.localizedDescription)")
+            state = .inaccessible
+        }
 
+        // never leave the state stuck at '.checking': everything Epic-related is gated on it
         await MainActor.run {
-            self.epicAccessibilityState = (200...299).contains(httpResponse.statusCode) ? .accessible : .inaccessible
+            self.epicAccessibilityState = state
         }
     }
 }
