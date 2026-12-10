@@ -236,7 +236,11 @@ final class Legendary {
                 try await executeStreamed(process) { chunk in
                     // append optional packs to legendary's stdin when it requests for them
                     if case .standardOutput = chunk.stream {
-                        if chunk.output.contains("Additional packs"), !optionalPackIDs.isEmpty {
+                        // legendary blocks in input() at this prompt, so it must always get a
+                        // reply. An empty selection is a blank line, which is what legendary's
+                        // "leave blank to use defaults" expects; returning nil instead leaves
+                        // the install hung forever with no output and no progress.
+                        if chunk.output.contains("Additional packs") {
                             return optionalPackIDs.joined(separator: ", ") + "\n" // use \n as return key
                         }
                     }
