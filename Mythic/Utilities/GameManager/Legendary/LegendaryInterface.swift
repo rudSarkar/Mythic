@@ -85,14 +85,19 @@ final class Legendary {
     
     /// Execute a `Process` using `.runStreamed`.
     /// - Note: This is the recommended way to stream `legendary` output, as it automatically handles generic legendary errors.
+    /// - Parameter outputLog: Retains everything the process writes, so that an operation
+    /// which fails can show the user why instead of discarding the explanation.
     static func executeStreamed(_ process: Process,
                                 throwsOnChunkError: Bool = true,
+                                capturing outputLog: GameOperation.OutputLog? = nil,
                                 chunkHandler: @Sendable @escaping (Process.OutputChunk) throws -> String?) async throws {
         await transformProcess(process)
         
         try await process.runStreamed(
             throwsOnChunkError: throwsOnChunkError,
             chunkHandler: { chunk in
+                outputLog?.append(chunk.output)
+
                 if case .standardError = chunk.stream {
                     try handleCLIErrorOutput(fromStandardErrorOutput: chunk.output)
                 }
@@ -225,7 +230,9 @@ final class Legendary {
         }
         arguments += ["--base-path", baseDirectoryURL.path]
 
-        let operation: GameOperation = .init(game: game, type: .install) { [arguments] progress in
+        let outputLog: GameOperation.OutputLog = .init()
+
+        let operation: GameOperation = .init(game: game, type: .install, outputLog: outputLog) { [arguments] progress in
             progress.totalUnitCount = 100
             progress.fileOperationKind = .downloading
 
@@ -233,7 +240,7 @@ final class Legendary {
             process.arguments = arguments
             
             try await withTaskCancellationHandler {
-                try await executeStreamed(process) { chunk in
+                try await executeStreamed(process, capturing: outputLog) { chunk in
                     // append optional packs to legendary's stdin when it requests for them
                     if case .standardOutput = chunk.stream {
                         // legendary blocks in input() at this prompt, so it must always get a
@@ -593,7 +600,9 @@ final class Legendary {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        let operation: GameOperation = .init(game: game, type: .launch) { _ in
+        let outputLog: GameOperation.OutputLog = .init()
+
+        let operation: GameOperation = .init(game: game, type: .launch, outputLog: outputLog) { _ in
             guard let containerURL = game.containerURL else { throw Wine.Container.DoesNotExistError() }
 
             var arguments: [String] = ["launch", game.id]
@@ -620,13 +629,18 @@ final class Legendary {
             process.environment = environment
             await transformProcess(process)
             
-            let processStandardErrorPipe: Pipe = .init()
-            process.standardError = processStandardErrorPipe
-            
             try await withTaskCancellationHandler {
-                try process.run()
-                
-                try handleCLIErrorOutput(fromStandardErrorPipe: processStandardErrorPipe)
+                // streamed rather than read to EOF, so output is retained as it arrives:
+                // a launch that dies mid-session still leaves the user something to read
+                try await process.runStreamed { chunk in
+                    outputLog.append(chunk.output)
+
+                    if case .standardError = chunk.stream {
+                        try handleCLIErrorOutput(fromStandardErrorOutput: chunk.output)
+                    }
+
+                    return nil
+                }
             } onCancel: {
                 // FIXME: legendary will spawn wine completely detached from the cli itself
                 // FIXME: because of this, terminating the process used to launch it will NOT

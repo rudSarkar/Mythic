@@ -73,15 +73,36 @@ import DockProgress
             // present any unhandled errors within the operation to the ui.
             Task { @MainActor in
                 guard let error = operation.error else { return }
-                
+
                 let alert = NSAlert()
                 alert.messageText = String(localized: "Unable to complete operation [\(operation.description)].")
                 alert.informativeText = error.localizedDescription
                 alert.alertStyle = .critical
+
+                if let suggestion = (error as? LocalizedError)?.recoverySuggestion {
+                    alert.informativeText += "\n\n\(suggestion)"
+                }
+
                 alert.addButton(withTitle: String(localized: "OK"))
-                
-                if let window = NSApp.windows.first {
-                    alert.beginSheetModal(for: window)
+
+                // the error alone is rarely enough to act on. when the underlying process
+                // said anything, write it out and offer it, so the user is not left
+                // guessing at a failure whose explanation was discarded.
+                var logLocation: URL?
+                if !operation.outputLog.isEmpty {
+                    do {
+                        logLocation = try operation.writeOutputLog()
+                        alert.addButton(withTitle: String(localized: "Show Log"))
+                    } catch {
+                        log.error("Unable to write operation log: \(error.localizedDescription)")
+                    }
+                }
+
+                guard let window = NSApp.windows.first else { return }
+
+                alert.beginSheetModal(for: window) { response in
+                    guard response == .alertSecondButtonReturn, let logLocation else { return }
+                    NSWorkspace.shared.activateFileViewerSelecting([logLocation])
                 }
             }
 

@@ -87,6 +87,14 @@ struct MythicApp: App {
             }
             
             CommandGroup(replacing: .help) {
+                // a standing way in, so past failures remain reachable after their alert
+                // has been dismissed, instead of only at the moment they happen
+                Button("Show Game Logs", systemImage: "folder") {
+                    GameOperation.revealLogDirectory()
+                }
+
+                Divider()
+
                 Link("Documentation", destination: URL(string: "https://docs.getmythic.app/")!)
                 Link("Discord server", destination: URL(string: "https://discord.gg/kQKdvjTVqh")!)
                 Link("Games compability",

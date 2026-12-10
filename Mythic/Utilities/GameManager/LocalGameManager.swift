@@ -51,7 +51,9 @@ class LocalGameManager {
             }
         }
 
-        let operation: GameOperation = .init(game: game, type: .launch) { _ in
+        let outputLog: GameOperation.OutputLog = .init()
+
+        let operation: GameOperation = .init(game: game, type: .launch, outputLog: outputLog) { _ in
             switch platform {
             case .macOS:
                 let configuration: NSWorkspace.OpenConfiguration = .init()
@@ -93,10 +95,14 @@ class LocalGameManager {
                 process.arguments = [location.path] + game.launchArguments
                 process.environment = environment
                 Wine.transformProcess(process, containerURL: containerURL)
-                
-                try process.run()
-                
-                process.waitUntilExit()
+
+                // captured so that a thrown failure carries wine's own output with it.
+                // deliberately no exit-status check: wine games routinely exit non-zero
+                // for benign reasons, and inventing failures here would cry wolf.
+                try await process.runStreamed { chunk in
+                    outputLog.append(chunk.output)
+                    return nil
+                }
             }
         }
 

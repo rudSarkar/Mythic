@@ -9,6 +9,7 @@
 
 import Foundation
 import OSLog
+import AppKit
 
 @Observable final class GameOperation: Operation, Identifiable, @unchecked Sendable {
     private let log: Logger = .custom(category: "GameOperation")
@@ -29,14 +30,20 @@ import OSLog
     
     private var task: Task<Void, Never>?
 
+    /// Everything the operation's underlying process wrote, kept so that a failure can be
+    /// shown to the user instead of being logged at `debug` level and then discarded.
+    let outputLog: OutputLog
+
     init(game: Game,
          type: ActiveOperationType,
          progress: Progress = .init(),
+         outputLog: OutputLog = .init(),
          function: @escaping (Progress) async throws -> Void) {
         self.game = game
         self.type = type
         self._progress = progress
         self.progressKVOBridge = .init(progress: progress)
+        self.outputLog = outputLog
         self.function = function
 
         // initialise `Operation`
@@ -100,6 +107,107 @@ import OSLog
 extension GameOperation {
     override var description: String { "\(type) \(game)" }
     override var debugDescription: String { "[\(id)] \(type) for game \(game.debugDescription)" }
+}
+
+// MARK: - OutputLog
+
+extension GameOperation {
+    /// A thread-safe, capped record of a process' output.
+    ///
+    /// legendary and wine are both extremely chatty and a long session can emit megabytes,
+    /// so only the tail is retained — which is where a failure's cause appears.
+    final class OutputLog: @unchecked Sendable {
+        private let lock: NSLock = .init()
+        private var lines: [String] = .init()
+        private let retainedLineCount: Int
+
+        init(retainedLineCount: Int = 2000) {
+            self.retainedLineCount = retainedLineCount
+        }
+
+        var isEmpty: Bool { lock.withLock { lines.isEmpty } }
+
+        var text: String { lock.withLock { lines.joined(separator: "\n") } }
+
+        func append(_ line: String) {
+            lock.withLock {
+                lines.append(line)
+                if lines.count > retainedLineCount {
+                    lines.removeFirst(lines.count - retainedLineCount)
+                }
+            }
+        }
+    }
+
+    /// Writes the captured output to a file the user can open, read and attach to a report.
+    ///
+    /// `~/Library/Logs` is the conventional location for this, and Console.app lists it
+    /// under Log Reports, so the file is reachable without knowing the path.
+    /// - Returns: the written file's location.
+    func writeOutputLog() throws -> URL {
+        let directory: URL = try FileManager.default.url(
+            for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+        )
+        .appending(path: "Logs/Mythic", directoryHint: .isDirectory)
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let safeTitle: String = game.title
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+
+        let timestamp: String = {
+            let formatter: DateFormatter = .init()
+            formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+            return formatter.string(from: .now)
+        }()
+
+        let location: URL = directory
+            .appending(path: "\(safeTitle.isEmpty ? "game" : safeTitle)-\(timestamp).log")
+
+        let version: String = Bundle.main
+            .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+
+        var contents: String = "Mythic \(version)\n"
+        contents += "Operation: \(description)\n"
+        contents += "Date: \(Date.now.formatted(date: .abbreviated, time: .standard))\n"
+
+        if let error {
+            contents += "Error: \(error.localizedDescription)\n"
+            if let suggestion = (error as? LocalizedError)?.recoverySuggestion {
+                contents += "Suggestion: \(suggestion)\n"
+            }
+        }
+
+        contents += "\n--- process output ---\n"
+        contents += outputLog.text
+        contents += "\n"
+
+        try contents.write(to: location, atomically: true, encoding: .utf8)
+        return location
+    }
+
+    /// The directory `writeOutputLog()` writes to.
+    static var logDirectory: URL? {
+        try? FileManager.default.url(
+            for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+        )
+        .appending(path: "Logs/Mythic", directoryHint: .isDirectory)
+    }
+
+    /// Opens the log directory in Finder, creating it first so the menu item is never a no-op
+    /// on a machine where nothing has failed yet.
+    static func revealLogDirectory() {
+        guard let logDirectory else { return }
+
+        do {
+            try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(logDirectory)
+        } catch {
+            Logger.app.error("Unable to open log directory: \(error.localizedDescription)")
+        }
+    }
 }
 
 // MARK: - Types
