@@ -83,6 +83,16 @@ final class Wine { // TODO: https://forum.winehq.org/viewtopic.php?t=15416
         
         if let containerURL {
             constructedEnvironment["WINEPREFIX"] = containerURL.path
+
+            // Every wine invocation for a container has to agree on these, msync above all.
+            // One wineserver serves a whole prefix, so if it was started without WINEMSYNC
+            // then every later process that does set it dies with "Failed to open msync
+            // shared memory file" until that server exits. Housekeeping calls like
+            // `tasklist` start a server when none is running, so they must not start one
+            // that disagrees with how games are launched.
+            if let containerEnvironment = try? assembleEnvironmentVariables(forContainerAtURL: containerURL) {
+                constructedEnvironment.merge(containerEnvironment, uniquingKeysWith: { $1 })
+            }
         }
         
         return constructedEnvironment.merging(additionalVariables, uniquingKeysWith: { $1 })
