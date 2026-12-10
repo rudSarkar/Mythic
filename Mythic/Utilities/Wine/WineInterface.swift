@@ -232,7 +232,9 @@ final class Wine { // TODO: https://forum.winehq.org/viewtopic.php?t=15416
 
         if container.settings.metalHUD {
             if container.settings.dxvk {
-                environmentVariables["DXVK_HUD"] = "full"
+                // "full" is a wall of debug counters that buries the game; the framerate
+                // alone is what the setting is actually asking for
+                environmentVariables["DXVK_HUD"] = "fps"
             } else {
                 environmentVariables["MTL_HUD_ENABLED"] = "1"
             }
