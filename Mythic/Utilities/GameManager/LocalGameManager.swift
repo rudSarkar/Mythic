@@ -51,7 +51,12 @@ class LocalGameManager {
             }
         }
 
-        let outputLog: GameOperation.OutputLog = .init()
+        let outputLog: GameOperation.OutputLog = RuntimeLogStore.shared
+            .beginSession(
+                gameTitle: game.title,
+                containerName: game.containerURL?.lastPathComponent,
+                operation: .launch
+            )
 
         let operation: GameOperation = .init(game: game, type: .launch, outputLog: outputLog) { _ in
             switch platform {

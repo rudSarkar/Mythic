@@ -112,29 +112,74 @@ extension GameOperation {
 // MARK: - OutputLog
 
 extension GameOperation {
-    /// A thread-safe, capped record of a process' output.
+    /// A live, capped record of a process' output, observable while the process runs.
     ///
-    /// legendary and wine are both extremely chatty and a long session can emit megabytes,
-    /// so only the tail is retained — which is where a failure's cause appears.
-    final class OutputLog: @unchecked Sendable {
+    /// Lines arrive on whichever thread the pipe's readability handler runs on, so they are
+    /// buffered under a lock and flushed to `lines` on the main actor. The flush is
+    /// coalesced because wine can emit hundreds of lines a second, and driving a SwiftUI
+    /// update per line would spend the entire frame budget on the log view.
+    ///
+    /// Only the tail is retained: a long session emits megabytes, and the cause of a
+    /// failure is at the end.
+    @Observable final class OutputLog: @unchecked Sendable {
+        struct Line: Identifiable, Sendable, Hashable {
+            let id: Int
+            let text: String
+        }
+
         private let lock: NSLock = .init()
-        private var lines: [String] = .init()
+        private var pending: [String] = .init()
+        private var nextID: Int = 0
+        private var isFlushScheduled: Bool = false
         private let retainedLineCount: Int
 
-        init(retainedLineCount: Int = 2000) {
+        /// - Important: main actor only; the background side writes through `append(_:)`.
+        private(set) var lines: [Line] = .init()
+
+        init(retainedLineCount: Int = 5000) {
             self.retainedLineCount = retainedLineCount
         }
 
-        var isEmpty: Bool { lock.withLock { lines.isEmpty } }
+        @MainActor var isEmpty: Bool { lines.isEmpty && lock.withLock { pending.isEmpty } }
 
-        var text: String { lock.withLock { lines.joined(separator: "\n") } }
+        @MainActor var text: String { lines.map(\.text).joined(separator: "\n") }
 
         func append(_ line: String) {
-            lock.withLock {
-                lines.append(line)
-                if lines.count > retainedLineCount {
-                    lines.removeFirst(lines.count - retainedLineCount)
+            let shouldScheduleFlush: Bool = lock.withLock {
+                pending.append(line)
+
+                guard !isFlushScheduled else { return false }
+                isFlushScheduled = true
+                return true
+            }
+
+            guard shouldScheduleFlush else { return }
+
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                self?.flush()
+            }
+        }
+
+        @MainActor
+        func flush() {
+            let incoming: [Line] = lock.withLock {
+                isFlushScheduled = false
+
+                defer { pending.removeAll(keepingCapacity: true) }
+
+                return pending.map { text in
+                    defer { nextID += 1 }
+                    return Line(id: nextID, text: text)
                 }
+            }
+
+            guard !incoming.isEmpty else { return }
+
+            lines.append(contentsOf: incoming)
+
+            if lines.count > retainedLineCount {
+                lines.removeFirst(lines.count - retainedLineCount)
             }
         }
     }
@@ -144,7 +189,10 @@ extension GameOperation {
     /// `~/Library/Logs` is the conventional location for this, and Console.app lists it
     /// under Log Reports, so the file is reachable without knowing the path.
     /// - Returns: the written file's location.
+    @MainActor
     func writeOutputLog() throws -> URL {
+        outputLog.flush()
+
         let directory: URL = try FileManager.default.url(
             for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false
         )
@@ -194,6 +242,29 @@ extension GameOperation {
             for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false
         )
         .appending(path: "Logs/Mythic", directoryHint: .isDirectory)
+    }
+
+    /// Deletes all but the most recent logs, so that recording every launch does not
+    /// accumulate indefinitely.
+    static func pruneOutputLogs(keeping keptCount: Int = 20) {
+        guard let logDirectory else { return }
+
+        let logs: [URL] = (try? FileManager.default.contentsOfDirectory(
+            at: logDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? []
+
+        let sorted: [URL] = logs
+            .filter { $0.pathExtension == "log" }
+            .sorted {
+                let first = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let second = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return first > second
+            }
+
+        for log in sorted.dropFirst(keptCount) {
+            try? FileManager.default.removeItem(at: log)
+        }
     }
 
     /// Opens the log directory in Finder, creating it first so the menu item is never a no-op

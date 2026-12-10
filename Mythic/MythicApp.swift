@@ -87,9 +87,14 @@ struct MythicApp: App {
             }
             
             CommandGroup(replacing: .help) {
-                // a standing way in, so past failures remain reachable after their alert
-                // has been dismissed, instead of only at the moment they happen
-                Button("Show Game Logs", systemImage: "folder") {
+                // a standing way in, so a failure stays readable after its alert has been
+                // dismissed — and so a game that fails silently can still be investigated
+                Button("Game Logs", systemImage: "text.alignleft") {
+                    openWindow(id: "runtimeLogs")
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+
+                Button("Reveal Saved Logs in Finder", systemImage: "folder") {
                     GameOperation.revealLogDirectory()
                 }
 
@@ -111,6 +116,11 @@ struct MythicApp: App {
                 }
             }
         }
+
+        Window("Game Logs", id: "runtimeLogs") {
+            RuntimeLogView()
+        }
+        .defaultSize(width: 860, height: 520)
 
         Window("About Mythic", id: "about") {
             AboutView()

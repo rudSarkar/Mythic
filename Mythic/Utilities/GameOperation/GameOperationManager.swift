@@ -70,8 +70,24 @@ import DockProgress
             // this ensures `queue` is always mirroring `operationQueue`.
             Task { await removeFromOverlyingQueue(operation) }
 
-            // present any unhandled errors within the operation to the ui.
+            // A launch can fail without anything being thrown: legendary exits cleanly and
+            // prints nothing matching its error pattern, so `error` stays nil and the user is
+            // left with a game that did not start and no way to find out why. Record every
+            // launch, not just the ones that report a failure.
+            let isLaunch: Bool = { if case .launch = operation.type { return true } else { return false } }()
+
             Task { @MainActor in
+                var logLocation: URL?
+
+                if isLaunch || operation.error != nil {
+                    do {
+                        logLocation = try operation.writeOutputLog()
+                        GameOperation.pruneOutputLogs()
+                    } catch {
+                        log.error("Unable to write operation log: \(error.localizedDescription)")
+                    }
+                }
+
                 guard let error = operation.error else { return }
 
                 let alert = NSAlert()
@@ -85,17 +101,10 @@ import DockProgress
 
                 alert.addButton(withTitle: String(localized: "OK"))
 
-                // the error alone is rarely enough to act on. when the underlying process
-                // said anything, write it out and offer it, so the user is not left
-                // guessing at a failure whose explanation was discarded.
-                var logLocation: URL?
-                if !operation.outputLog.isEmpty {
-                    do {
-                        logLocation = try operation.writeOutputLog()
-                        alert.addButton(withTitle: String(localized: "Show Log"))
-                    } catch {
-                        log.error("Unable to write operation log: \(error.localizedDescription)")
-                    }
+                // the error alone is rarely enough to act on, so offer the record of what
+                // the underlying process actually said
+                if logLocation != nil {
+                    alert.addButton(withTitle: String(localized: "Show Log"))
                 }
 
                 guard let window = NSApp.windows.first else { return }

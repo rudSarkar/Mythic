@@ -230,7 +230,12 @@ final class Legendary {
         }
         arguments += ["--base-path", baseDirectoryURL.path]
 
-        let outputLog: GameOperation.OutputLog = .init()
+        let outputLog: GameOperation.OutputLog = await RuntimeLogStore.shared
+            .beginSession(
+                gameTitle: game.title,
+                containerName: game.containerURL?.lastPathComponent,
+                operation: .install
+            )
 
         let operation: GameOperation = .init(game: game, type: .install, outputLog: outputLog) { [arguments] progress in
             progress.totalUnitCount = 100
@@ -600,7 +605,12 @@ final class Legendary {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        let outputLog: GameOperation.OutputLog = .init()
+        let outputLog: GameOperation.OutputLog = await RuntimeLogStore.shared
+            .beginSession(
+                gameTitle: game.title,
+                containerName: game.containerURL?.lastPathComponent,
+                operation: .launch
+            )
 
         let operation: GameOperation = .init(game: game, type: .launch, outputLog: outputLog) { _ in
             guard let containerURL = game.containerURL else { throw Wine.Container.DoesNotExistError() }
@@ -641,6 +651,10 @@ final class Legendary {
 
                     return nil
                 }
+
+                // not thrown on: a game's own non-zero exit is routine. recorded because
+                // when a launch fails silently this is often the only clue there is.
+                outputLog.append("legendary exited with status \(process.terminationStatus).")
             } onCancel: {
                 // FIXME: legendary will spawn wine completely detached from the cli itself
                 // FIXME: because of this, terminating the process used to launch it will NOT
